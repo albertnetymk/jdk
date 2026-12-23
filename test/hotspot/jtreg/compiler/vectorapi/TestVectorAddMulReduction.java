@@ -27,6 +27,7 @@ import compiler.lib.ir_framework.*;
 
 import jdk.incubator.vector.DoubleVector;
 import jdk.incubator.vector.FloatVector;
+import jdk.incubator.vector.VectorMask;
 import jdk.incubator.vector.VectorOperators;
 import jdk.incubator.vector.VectorSpecies;
 
@@ -41,7 +42,7 @@ import jdk.test.lib.Utils;
  * @key randomness
  * @library /test/lib /
  * @summary Verify non-strictly ordered AddReductionVF/VD and MulReductionVF/VD
- *          nodes are generated in VectorAPI
+ *          nodes are generated for masked and unmasked Vector API reductions
  * @modules jdk.incubator.vector
  * @run driver compiler.vectorapi.TestVectorAddMulReduction
  */
@@ -55,15 +56,18 @@ public class TestVectorAddMulReduction {
     private static float fres;
     private static double[] da;
     private static double dres;
+    private static boolean[] ma;
 
     static {
         fa = new float[SIZE];
         da = new double[SIZE];
+        ma = new boolean[SIZE];
         fres = 1;
         dres = 1;
         for (int i = 0; i < SIZE; i++) {
             fa[i] = RD.nextFloat();
             da[i] = RD.nextDouble();
+            ma[i] = RD.nextBoolean();
         }
     }
 
@@ -116,6 +120,58 @@ public class TestVectorAddMulReduction {
         testFloatAddKernel(FloatVector.SPECIES_512, fa);
     }
 
+    // Test masked add reduction operation for floats
+    @ForceInline
+    public static void testFloatAddMaskedKernel(VectorSpecies SPECIES, float[] f, boolean[] m) {
+        for (int i = 0; i < SPECIES.loopBound(f.length); i += SPECIES.length()) {
+            var av = FloatVector.fromArray(SPECIES, f, i);
+            fres += av.reduceLanes(VectorOperators.ADD, VectorMask.fromArray(SPECIES, m, i));
+        }
+    }
+
+    // x86 has a 4-byte minimum vector width, so a 2-lane boolean mask cannot be loaded and the
+    // masked reduction is not intrinsified there. AArch64 and RISC-V handle the 2-lane mask.
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VF, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=8"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testFloatAddMasked_64() {
+        testFloatAddMaskedKernel(FloatVector.SPECIES_64, fa, ma);
+    }
+
+    // x86 needs SSE4.1 for the mask load and blend, and AVX2 for 256-bit and wider masks.
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VF, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"sse4.1", "true", "asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=16"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testFloatAddMasked_128() {
+        testFloatAddMaskedKernel(FloatVector.SPECIES_128, fa, ma);
+    }
+
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VF, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"avx2", "true", "asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=32"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testFloatAddMasked_256() {
+        testFloatAddMaskedKernel(FloatVector.SPECIES_256, fa, ma);
+    }
+
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VF, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"asimd", "true", "sse2", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=64"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testFloatAddMasked_512() {
+        testFloatAddMaskedKernel(FloatVector.SPECIES_512, fa, ma);
+    }
+
     // Test add reduction operation for doubles
     @ForceInline
     public static void testDoubleAddKernel(VectorSpecies SPECIES, double[] d) {
@@ -155,6 +211,46 @@ public class TestVectorAddMulReduction {
         testDoubleAddKernel(DoubleVector.SPECIES_512, da);
     }
 
+    // Test masked add reduction operation for doubles
+    @ForceInline
+    public static void testDoubleAddMaskedKernel(VectorSpecies SPECIES, double[] d, boolean[] m) {
+        for (int i = 0; i < SPECIES.loopBound(d.length); i += SPECIES.length()) {
+            var av = DoubleVector.fromArray(SPECIES, d, i);
+            dres += av.reduceLanes(VectorOperators.ADD, VectorMask.fromArray(SPECIES, m, i));
+        }
+    }
+
+    // 2-lane masked double reduction: not intrinsified on x86 for the same reason as testFloatAddMasked_64
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VD, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=16"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testDoubleAddMasked_128() {
+        testDoubleAddMaskedKernel(DoubleVector.SPECIES_128, da, ma);
+    }
+
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VD, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"avx2", "true", "asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=32"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testDoubleAddMasked_256() {
+        testDoubleAddMaskedKernel(DoubleVector.SPECIES_256, da, ma);
+    }
+
+    @Test
+    @IR(counts = {IRNode.ADD_REDUCTION_VD, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"asimd", "true", "sse2", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=64"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testDoubleAddMasked_512() {
+        testDoubleAddMaskedKernel(DoubleVector.SPECIES_512, da, ma);
+    }
+
     // Test mul reduction operation for floats
     // On aarch64, there are no direct vector mul reduction instructions for float/double mul reduction
     // and scalar instructions are emitted for 64-bit/128-bit vectors. Thus MulReductionVF/VD nodes are generated
@@ -187,6 +283,36 @@ public class TestVectorAddMulReduction {
         testFloatMulKernel(FloatVector.SPECIES_128, fa);
     }
 
+    // Test masked mul reduction operation for floats
+    @ForceInline
+    public static void testFloatMulMaskedKernel(VectorSpecies SPECIES, float[] f, boolean[] m) {
+        for (int i = 0; i < SPECIES.loopBound(f.length); i += SPECIES.length()) {
+            var av = FloatVector.fromArray(SPECIES, f, i);
+            fres += av.reduceLanes(VectorOperators.MUL, VectorMask.fromArray(SPECIES, m, i));
+        }
+    }
+
+    // 2-lane masked float multiply reduction: not intrinsified on x86 (see testFloatAddMasked_64)
+    @Test
+    @IR(counts = {IRNode.MUL_REDUCTION_VF, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=8"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testFloatMulMasked_64() {
+        testFloatMulMaskedKernel(FloatVector.SPECIES_64, fa, ma);
+    }
+
+    @Test
+    @IR(counts = {IRNode.MUL_REDUCTION_VF, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"sse4.1", "true", "asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=16"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testFloatMulMasked_128() {
+        testFloatMulMaskedKernel(FloatVector.SPECIES_128, fa, ma);
+    }
+
     // Test mul reduction operation for doubles
     @ForceInline
     public static void testDoubleMulKernel(VectorSpecies SPECIES, double[] d) {
@@ -204,6 +330,26 @@ public class TestVectorAddMulReduction {
         phase = CompilePhase.PRINT_IDEAL)
     public static void testDoubleMul_128() {
         testDoubleMulKernel(DoubleVector.SPECIES_128, da);
+    }
+
+    // Test masked mul reduction operation for doubles
+    @ForceInline
+    public static void testDoubleMulMaskedKernel(VectorSpecies SPECIES, double[] d, boolean[] m) {
+        for (int i = 0; i < SPECIES.loopBound(d.length); i += SPECIES.length()) {
+            var av = DoubleVector.fromArray(SPECIES, d, i);
+            dres += av.reduceLanes(VectorOperators.MUL, VectorMask.fromArray(SPECIES, m, i));
+        }
+    }
+
+    // 2-lane masked double multiply reduction: not intrinsified on x86 (see testFloatAddMasked_64)
+    @Test
+    @IR(counts = {IRNode.MUL_REDUCTION_VD, ">=1", "no_strict_order", ">=1"},
+        failOn = {"requires_strict_order"},
+        applyIfCPUFeatureOr = {"asimd", "true", "rvv", "true"},
+        applyIf = {"MaxVectorSize", ">=16"},
+        phase = CompilePhase.PRINT_IDEAL)
+    public static void testDoubleMulMasked_128() {
+        testDoubleMulMaskedKernel(DoubleVector.SPECIES_128, da, ma);
     }
 
     public static void main(String[] args) {
